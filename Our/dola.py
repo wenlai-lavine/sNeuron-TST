@@ -8,12 +8,55 @@ import json
 import torch
 import torch.nn.functional as F
 from transformers import AutoTokenizer, AutoModelForCausalLM, LlamaTokenizer
-from transformers.generation.stopping_criteria import StoppingCriteriaList, LLamaQaStoppingCriteria
+from transformers import StoppingCriteria, StoppingCriteriaList
+from transformers.utils import add_start_docstrings
 
 import argparse
 import warnings
 import pandas as pd
 import numpy as np
+
+
+STOPPING_CRITERIA_INPUTS_DOCSTRING = r"""
+    Args:
+        input_ids (`torch.LongTensor` of shape `(batch_size, sequence_length)`):
+            Indices of input sequence tokens in the vocabulary.
+        scores (`torch.FloatTensor` of shape `(batch_size, config.vocab_size)`):
+            Prediction scores of a language modeling head.
+        kwargs (`Dict[str, Any]`, *optional*):
+            Additional stopping criteria specific kwargs.
+
+    Return:
+        `bool`. `False` indicates we should continue, `True` indicates we should stop.
+"""
+
+
+class LLamaQaStoppingCriteria(StoppingCriteria):
+    """Stop generation once the model emits the `\nQ:` token sequence (it has
+    finished the answer and started a new question).
+
+    This used to be imported from `transformers.generation.stopping_criteria`,
+    but that class was never part of the public transformers API and the import
+    fails on current releases. Defining it here keeps the repo runnable without
+    pinning an old transformers version.
+    """
+
+    def __init__(self, list_token_ids_sequence: list = [[29984, 29901]]):
+        self.token_ids_sequences = []
+        self.lengths = []
+        for token_ids_sequence in list_token_ids_sequence:
+            self.token_ids_sequences.append(torch.tensor(token_ids_sequence, dtype=torch.long))
+            self.lengths.append(len(token_ids_sequence))
+
+    @add_start_docstrings(STOPPING_CRITERIA_INPUTS_DOCSTRING)
+    def __call__(self, input_ids: torch.LongTensor, scores: torch.FloatTensor, **kwargs) -> bool:
+        for token_ids_sequence, length in zip(self.token_ids_sequences, self.lengths):
+            if input_ids.shape[-1] < length:
+                continue
+            if bool(torch.all(input_ids[0, -length:] == token_ids_sequence.to(input_ids.device))):
+                return True
+        return False
+
 
 class DoLa:
     def __init__(self, model_name, device, num_gpus, max_gpu_memory=27):
